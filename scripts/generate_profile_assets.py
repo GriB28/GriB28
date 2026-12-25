@@ -96,86 +96,119 @@ def mix_hex(c1: str, c2: str, t: float) -> str:
     return rgb_to_hex(r, g, b)
 
 
-def hue_distance(h1: float, h2: float) -> float:
-    d = abs(h1 - h2)
-    return min(d, 1.0 - d)
+def rgb_distance(c1: tuple[float, float, float], c2: tuple[float, float, float]) -> float:
+    dr = (c1[0] - c2[0]) / 255.0
+    dg = (c1[1] - c2[1]) / 255.0
+    db = (c1[2] - c2[2]) / 255.0
+    return math.sqrt(0.30 * dr * dr + 0.59 * dg * dg + 0.11 * db * db)
 
 
-def tune_hsl(rgb: tuple[float, float, float], sat_range: tuple[float, float], light_range: tuple[float, float]) -> str:
+def clamp_for_theme(rgb: tuple[float, float, float], is_dark: bool, preserve_neutral: bool = False) -> str:
     r, g, b = rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0
     h, l, s = colorsys.rgb_to_hls(r, g, b)
-    s = max(sat_range[0], min(sat_range[1], s))
-    l = max(light_range[0], min(light_range[1], l))
+
+    if is_dark:
+        l = max(0.56, min(0.92, l))
+        if not preserve_neutral:
+            s = max(0.30, min(0.88, s))
+    else:
+        l = max(0.34, min(0.62, l))
+        if not preserve_neutral:
+            s = max(0.35, min(0.85, s))
+        else:
+            # Softly tint pure white on light background so it stays visible
+            l = min(0.58, l)
+            s = min(0.30, s)
+
     nr, ng, nb = colorsys.hls_to_rgb(h, l, s)
     return rgb_to_hex(round(nr * 255), round(ng * 255), round(nb * 255))
 
 
 def extract_palette_from_avatar(avatar_bytes: bytes) -> dict[str, Any]:
     img = Image.open(io.BytesIO(avatar_bytes)).convert("RGBA")
-    img = img.resize((64, 64), Image.Resampling.LANCZOS)
+    img = img.resize((96, 96), Image.Resampling.LANCZOS)
 
-    num_bins = 24  # 15° per bin
-    bin_weight = [0.0] * num_bins
-    bin_rgb_sum = [[0.0, 0.0, 0.0] for _ in range(num_bins)]
-    bin_hue_sum = [0.0] * num_bins
+    bg = Image.new("RGBA", img.size, (128, 128, 128, 255))
+    opaque_img = Image.alpha_composite(bg, img).convert("RGB")
 
-    pixels = img.get_flattened_data() if hasattr(img, "get_flattened_data") else img.getdata()
-    for r, g, b, a in pixels:
-        if a < 128:
+    alpha = img.split()[3]
+    alpha_data = alpha.get_flattened_data() if hasattr(alpha, "get_flattened_data") else alpha.getdata()
+
+    quantized = opaque_img.quantize(colors=8, method=Image.Quantize.MEDIANCUT)
+    palette_raw = quantized.getpalette() or []
+    q_data = quantized.get_flattened_data() if hasattr(quantized, "get_flattened_data") else quantized.getdata()
+
+    counts: dict[int, int] = defaultdict(int)
+    for idx, a in zip(q_data, alpha_data):
+        if a >= 128:
+            counts[idx] += 1
+
+    total_pixels = max(1, sum(counts.values()))
+    clusters: list[dict[str, Any]] = []
+    for idx, count in counts.items():
+        base = idx * 3
+        if base + 2 >= len(palette_raw):
             continue
-        rf, gf, bf = r / 255.0, g / 255.0, b / 255.0
-        h, s, v = colorsys.rgb_to_hsv(rf, gf, bf)
-        if v < 0.14 or (s < 0.16 and v > 0.85) or s < 0.15:
+        rgb = (float(palette_raw[base]), float(palette_raw[base + 1]), float(palette_raw[base + 2]))
+        h, l, s = colorsys.rgb_to_hls(*(c / 255.0 for c in rgb))
+        share = count / total_pixels
+        if share < 0.015:
             continue
-        weight = (s ** 1.25) * (1.0 - abs(v - 0.62) * 0.85)
-        if weight <= 0.0:
-            continue
-        idx = int(h * num_bins) % num_bins
-        bin_weight[idx] += weight
-        bin_rgb_sum[idx][0] += r * weight
-        bin_rgb_sum[idx][1] += g * weight
-        bin_rgb_sum[idx][2] += b * weight
-        bin_hue_sum[idx] += h * weight
+        clusters.append({
+            "rgb": rgb,
+            "h": h,
+            "l": l,
+            "s": s,
+            "share": share,
+        })
 
-    ranked = sorted(
-        [(w, i) for i, w in enumerate(bin_weight) if w > 0],
-        reverse=True,
-    )
-
-    if not ranked:
+    if not clusters:
         primary_rgb = (59.0, 130.0, 246.0)
-        secondary_rgb = (139.0, 92.0, 246.0)
+        secondary_rgb = (191.0, 219.0, 254.0)
     else:
-        p_idx = ranked[0][1]
-        p_w = bin_weight[p_idx]
-        primary_rgb = (
-            bin_rgb_sum[p_idx][0] / p_w,
-            bin_rgb_sum[p_idx][1] / p_w,
-            bin_rgb_sum[p_idx][2] / p_w,
-        )
-        p_hue = bin_hue_sum[p_idx] / p_w
+        # Primary: favor prominent, genuinely chromatic midtones (avoid flat white/black)
+        def primary_score(c: dict[str, Any]) -> float:
+            chroma_bonus = 0.25 + (c["s"] ** 0.9) * 1.4
+            midtone_weight = 1.0 - abs(c["l"] - 0.50) * 0.85
+            return c["share"] * chroma_bonus * max(0.25, midtone_weight)
 
-        secondary_rgb = None
-        for w, idx in ranked[1:]:
-            s_hue = bin_hue_sum[idx] / w
-            if hue_distance(p_hue, s_hue) >= 0.095:  # ~34° apart
-                secondary_rgb = (
-                    bin_rgb_sum[idx][0] / w,
-                    bin_rgb_sum[idx][1] / w,
-                    bin_rgb_sum[idx][2] / w,
-                )
-                break
+        clusters.sort(key=primary_score, reverse=True)
+        primary = clusters[0]
+        primary_rgb = primary["rgb"]
 
-        if secondary_rgb is None:
-            h, l, s = colorsys.rgb_to_hls(*(c / 255.0 for c in primary_rgb))
-            nr, ng, nb = colorsys.hls_to_rgb((h + 0.133) % 1.0, l, max(0.55, s))
+        best_secondary = None
+        best_score = -1.0
+        for c in clusters[1:]:
+            if c["share"] < 0.03:
+                continue
+            dist = rgb_distance(primary_rgb, c["rgb"])
+            if dist < 0.16:
+                continue
+            contrast_score = (dist ** 1.2) * (c["share"] ** 0.45) * (0.75 + 0.5 * c["s"])
+            if contrast_score > best_score:
+                best_score = contrast_score
+                best_secondary = c
+
+        if best_secondary is not None:
+            secondary_rgb = best_secondary["rgb"]
+            secondary_is_neutral = best_secondary["s"] < 0.22
+        else:
+            ph, pl, ps = colorsys.rgb_to_hls(*(c / 255.0 for c in primary_rgb))
+            nr, ng, nb = colorsys.hls_to_rgb(ph, min(0.88, pl + 0.20), max(0.20, ps * 0.75))
             secondary_rgb = (nr * 255.0, ng * 255.0, nb * 255.0)
+            secondary_is_neutral = ps < 0.22
 
-    primary_dark = tune_hsl(primary_rgb, (0.58, 0.85), (0.58, 0.70))
-    secondary_dark = tune_hsl(secondary_rgb, (0.60, 0.88), (0.62, 0.74))
+        primary_is_neutral = primary["s"] < 0.22
 
-    primary_light = tune_hsl(primary_rgb, (0.55, 0.82), (0.38, 0.50))
-    secondary_light = tune_hsl(secondary_rgb, (0.58, 0.85), (0.40, 0.52))
+    if not clusters:
+        primary_is_neutral = False
+        secondary_is_neutral = True
+
+    primary_dark = clamp_for_theme(primary_rgb, is_dark=True, preserve_neutral=primary_is_neutral)
+    secondary_dark = clamp_for_theme(secondary_rgb, is_dark=True, preserve_neutral=secondary_is_neutral)
+
+    primary_light = clamp_for_theme(primary_rgb, is_dark=False, preserve_neutral=primary_is_neutral)
+    secondary_light = clamp_for_theme(secondary_rgb, is_dark=False, preserve_neutral=secondary_is_neutral)
 
     dark_bg = "#161b22"
     light_bg = "#ebedf0"
