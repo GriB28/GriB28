@@ -9,6 +9,8 @@ import io
 import json
 import math
 import os
+import random
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -233,10 +235,6 @@ def extract_palette_from_avatar(avatar_bytes: bytes) -> dict[str, Any]:
         "secondary_dark": secondary_dark,
         "primary_light": primary_light,
         "secondary_light": secondary_light,
-        "snake_dark": secondary_dark,
-        "snake_light": secondary_light,
-        "dots_dark": ",".join(dots_dark),
-        "dots_light": ",".join(dots_light),
         "dots_dark_list": dots_dark,
         "dots_light_list": dots_light,
     }
@@ -256,6 +254,7 @@ query($login: String!, $from: DateTime!, $to: DateTime!) {
           contributionDays {
             date
             contributionCount
+            contributionLevel
           }
         }
       }
@@ -301,11 +300,24 @@ def fetch_stats_graphql(username: str, token: str) -> dict[str, Any]:
     total_commits = col["totalCommitContributions"] + col["restrictedContributionsCount"]
     total_contributions = col["contributionCalendar"]["totalContributions"]
 
+    level_map = {
+        "NONE": 0,
+        "FIRST_QUARTILE": 1,
+        "SECOND_QUARTILE": 2,
+        "THIRD_QUARTILE": 3,
+        "FOURTH_QUARTILE": 4,
+    }
+    weeks = col["contributionCalendar"]["weeks"]
+    num_cols = len(weeks)
+    calendar_grid = [[0] * num_cols for _ in range(7)]
     monthly_map: dict[str, int] = defaultdict(int)
-    for week in col["contributionCalendar"]["weeks"]:
+    for c_idx, week in enumerate(weeks):
         for day in week["contributionDays"]:
             ym = day["date"][:7]  # YYYY-MM
             monthly_map[ym] += day["contributionCount"]
+            dt = datetime.strptime(day["date"], "%Y-%m-%d")
+            r_idx = (dt.weekday() + 1) % 7
+            calendar_grid[r_idx][c_idx] = level_map.get(day.get("contributionLevel", "NONE"), 0)
 
     months = _build_last_12_months(now, monthly_map)
 
@@ -337,7 +349,43 @@ def fetch_stats_graphql(username: str, token: str) -> dict[str, Any]:
         "metric_label": "contributions",
         "languages": languages,
         "months": months,
+        "calendar_grid": calendar_grid,
     }
+
+
+def fetch_calendar_html_fallback(username: str) -> list[list[int]]:
+    try:
+        raw = http_get_bytes(f"https://github.com/users/{username}/contributions").decode("utf-8", errors="ignore")
+        pairs = re.findall(r'data-date="(\d{4}-\d{2}-\d{2})"[^>]*?data-level="([0-4])"', raw)
+        if not pairs:
+            pairs = [(d, l) for l, d in re.findall(r'data-level="([0-4])"[^>]*?data-date="(\d{4}-\d{2}-\d{2})"', raw)]
+        if pairs:
+            by_date = {d: int(l) for d, l in pairs}
+            dates = sorted(by_date.keys())
+            start = datetime.strptime(dates[0], "%Y-%m-%d")
+            end = datetime.strptime(dates[-1], "%Y-%m-%d")
+            start -= timedelta(days=(start.weekday() + 1) % 7)
+            num_cols = ((end - start).days // 7) + 1
+            grid = [[0] * num_cols for _ in range(7)]
+            cur = start
+            while cur <= end:
+                d_str = cur.strftime("%Y-%m-%d")
+                delta = (cur - start).days
+                col = delta // 7
+                row = delta % 7
+                if d_str in by_date:
+                    grid[row][col] = by_date[d_str]
+                cur += timedelta(days=1)
+            return grid
+    except Exception:
+        pass
+
+    grid = [[0] * 53 for _ in range(7)]
+    glider = [(0, 1), (1, 2), (2, 0), (2, 1), (2, 2)]
+    for dr, dc in glider:
+        grid[(1 + dr) % 7][(6 + dc) % 53] = 3
+        grid[(2 + dr) % 7][(26 + dc) % 53] = 2
+    return grid
 
 
 def fetch_stats_rest_fallback(username: str) -> dict[str, Any]:
@@ -393,6 +441,7 @@ def fetch_stats_rest_fallback(username: str) -> dict[str, Any]:
         "metric_label": "active repos",
         "languages": languages,
         "months": months,
+        "calendar_grid": fetch_calendar_html_fallback(username),
     }
 
 
@@ -545,13 +594,392 @@ def render_stats_svg(
 """
 
 
-def write_github_output(values: dict[str, str]) -> None:
-    out_path = os.environ.get("GITHUB_OUTPUT")
-    if not out_path:
-        return
-    with open(out_path, "a", encoding="utf-8") as fh:
-        for k, v in values.items():
-            fh.write(f"{k}={v}\n")
+def _build_constellations(
+    stars: list[tuple[int, int, int]],
+    rng: random.Random,
+    max_dist: float = 6.2,
+    max_groups: int = 5,
+    max_edges_per_group: int = 5,
+    allow_pairs: bool = False,
+) -> list[list[tuple[tuple[int, int], tuple[int, int]]]]:
+    if len(stars) < 2:
+        return []
+
+    remaining = {(r, c) for r, c, _ in stars}
+    level_map = {(r, c): lvl for r, c, lvl in stars}
+    groups: list[list[tuple[tuple[int, int], tuple[int, int]]]] = []
+
+    seeds = sorted(stars, key=lambda s: (-s[2], rng.random()))
+    for sr, sc, _ in seeds:
+        if len(groups) >= max_groups:
+            break
+        start = (sr, sc)
+        if start not in remaining:
+            continue
+        visited = [start]
+        remaining.remove(start)
+        edges: list[tuple[tuple[int, int], tuple[int, int]]] = []
+        target_edges = rng.randint(max(2, max_edges_per_group - 2), max_edges_per_group)
+
+        while len(edges) < target_edges:
+            best_edge = None
+            best_score = max_dist
+            for u in visited:
+                for v in remaining:
+                    d = math.hypot(u[0] - v[0], u[1] - v[1])
+                    if 0.5 < d <= max_dist:
+                        score = d * rng.uniform(0.92, 1.08)
+                        if score < best_score:
+                            best_score = score
+                            best_edge = (u, v)
+            if best_edge is None:
+                break
+            u, v = best_edge
+            edges.append((u, v))
+            visited.append(v)
+            remaining.remove(v)
+
+        if len(edges) >= 2:
+            groups.append(edges)
+        elif edges and (allow_pairs or level_map[edges[0][0]] >= 4 or level_map[edges[0][1]] >= 4):
+            groups.append(edges)
+
+    return groups
+
+
+def _select_bright_stars(
+    calendar_grid: list[list[int]],
+    rows: int,
+    cols: int,
+) -> tuple[list[tuple[int, int, int]], float, int, int, bool]:
+    active_by_level = {
+        lvl: [
+            (r, c, lvl)
+            for r in range(rows)
+            for c in range(cols)
+            if calendar_grid[r][c] >= lvl
+        ]
+        for lvl in (4, 3, 2, 1)
+    }
+    total_active = len(active_by_level[1])
+    total_cells = max(1, rows * cols)
+    density = total_active / total_cells
+
+    if total_active < 2:
+        return [], 0.0, 0, 0, False
+
+    if len(active_by_level[4]) >= 18:
+        stars = active_by_level[4]
+    elif len(active_by_level[3]) >= 10:
+        stars = active_by_level[3]
+    elif len(active_by_level[2]) >= 6:
+        stars = active_by_level[2]
+    else:
+        stars = active_by_level[1]
+
+    scale_x = cols / 53.0
+    if total_active <= 15:
+        max_dist = min(14.0, 10.5 * max(0.7, scale_x))
+        max_groups = 2
+        max_edges = 4
+        allow_pairs = True
+    elif density < 0.18:
+        max_dist = 8.5 * max(0.8, scale_x)
+        max_groups = 4
+        max_edges = 5
+        allow_pairs = True
+    elif density < 0.45:
+        max_dist = 6.2 * max(0.85, scale_x)
+        max_groups = 5
+        max_edges = 5
+        allow_pairs = False
+    else:
+        max_dist = 4.6 * max(0.85, scale_x)
+        max_groups = 5
+        max_edges = 4
+        allow_pairs = False
+
+    return stars, max_dist, max_groups, max_edges, allow_pairs
+
+
+def render_starfield_svg(
+    calendar_grid: list[list[int]],
+    dots: list[str],
+    primary: str,
+    secondary: str,
+    mode: str,
+    seed: int | None = None,
+) -> str:
+    rows = len(calendar_grid)
+    cols = len(calendar_grid[0]) if rows else 0
+    if rows == 0 or cols == 0:
+        return ""
+
+    rng = random.Random(seed)
+    is_dark = mode == "dark"
+    width = 860
+    pad_x = 12
+    pad_y = 16
+    gap = 3
+    cell = (width - 2 * pad_x - (cols - 1) * gap) / cols
+    grid_h = rows * cell + (rows - 1) * gap
+    height = int(math.ceil(pad_y * 2 + grid_h))
+    radius = max(1.8, cell * 0.24)
+
+    def center(r: int, c: int) -> tuple[float, float]:
+        x = pad_x + c * (cell + gap) + cell / 2.0
+        y = pad_y + r * (cell + gap) + cell / 2.0
+        return x, y
+
+    bg_glow_color = primary
+    line_color = secondary if is_dark else primary
+    glint_color = secondary if is_dark else primary
+    empty_fill = dots[0]
+    empty_opacity = "0.52" if is_dark else "0.65"
+
+    bright_stars, max_dist, max_groups, max_edges, allow_pairs = _select_bright_stars(
+        calendar_grid, rows, cols
+    )
+    constellations = _build_constellations(
+        bright_stars,
+        rng=rng,
+        max_dist=max_dist,
+        max_groups=max_groups,
+        max_edges_per_group=max_edges,
+        allow_pairs=allow_pairs,
+    )
+
+    star_nodes_in_constellation: set[tuple[int, int]] = set()
+    for group in constellations:
+        for u, v in group:
+            star_nodes_in_constellation.add(u)
+            star_nodes_in_constellation.add(v)
+
+    max_glints = 22
+    highest_level = max((calendar_grid[r][c] for r in range(rows) for c in range(cols)), default=0)
+    glint_candidates: list[tuple[int, int, int]] = []
+    for r in range(rows):
+        for c in range(cols):
+            lvl = calendar_grid[r][c]
+            if lvl <= 0:
+                continue
+            if lvl >= max(2, highest_level) or (
+                (r, c) in star_nodes_in_constellation and lvl >= max(1, highest_level - 1)
+            ):
+                glint_candidates.append((r, c, lvl))
+    glint_candidates.sort(key=lambda s: (-s[2], 0 if (s[0], s[1]) in star_nodes_in_constellation else 1, rng.random()))
+    glint_set = {(r, c) for r, c, _ in glint_candidates[:max_glints]}
+
+    rects: list[str] = []
+    glints: list[str] = []
+
+    for r in range(rows):
+        y = pad_y + r * (cell + gap)
+        for c in range(cols):
+            x = pad_x + c * (cell + gap)
+            lvl = calendar_grid[r][c]
+
+            if lvl == 0:
+                rects.append(
+                    f'<rect x="{x:.1f}" y="{y:.1f}" width="{cell:.2f}" height="{cell:.2f}" rx="{radius:.2f}" fill="{empty_fill}" opacity="{empty_opacity}" />'
+                )
+                continue
+
+            dur = rng.uniform(3.4, 6.8) if lvl <= 2 else rng.uniform(5.0, 8.8)
+            delay = -rng.uniform(0.0, dur)
+            cls = f"tw-{mode}-{min(4, lvl)}"
+            fill = dots[min(4, lvl)]
+            filter_attr = f' filter="url(#softGlow-{mode})"' if (lvl >= max(3, highest_level) and is_dark) else ""
+
+            rects.append(
+                f'<rect class="{cls}" x="{x:.1f}" y="{y:.1f}" width="{cell:.2f}" height="{cell:.2f}" rx="{radius:.2f}" fill="{fill}"{filter_attr} style="animation-duration:{dur:.2f}s;animation-delay:{delay:.2f}s" />'
+            )
+
+            if (r, c) in glint_set:
+                cx, cy = center(r, c)
+                s = cell * (0.46 if lvl >= highest_level else 0.34)
+                s_in = s * 0.20
+                gdur = rng.uniform(4.4, 8.2)
+                gdelay = -rng.uniform(0.0, gdur)
+                path = (
+                    f"M{cx:.1f},{cy - s:.1f} "
+                    f"L{cx + s_in:.1f},{cy - s_in:.1f} "
+                    f"L{cx + s:.1f},{cy:.1f} "
+                    f"L{cx + s_in:.1f},{cy + s_in:.1f} "
+                    f"L{cx:.1f},{cy + s:.1f} "
+                    f"L{cx - s_in:.1f},{cy + s_in:.1f} "
+                    f"L{cx - s:.1f},{cy:.1f} "
+                    f"L{cx - s_in:.1f},{cy - s_in:.1f} Z"
+                )
+                glints.append(
+                    f'<path class="glint-{mode}" d="{path}" fill="{glint_color}" style="transform-origin:{cx:.1f}px {cy:.1f}px;animation-duration:{gdur:.2f}s;animation-delay:{gdelay:.2f}s" />'
+                )
+
+    dust_els: list[str] = []
+    dust_count = 10 if len(bright_stars) < 8 else rng.randint(4, 7)
+    for _ in range(dust_count):
+        dx = rng.uniform(18.0, width - 18.0)
+        dy = rng.uniform(6.0, height - 6.0)
+        dr = rng.uniform(0.7, 1.35)
+        ddur = rng.uniform(4.0, 9.0)
+        ddelay = -rng.uniform(0.0, ddur)
+        dust_els.append(
+            f'<circle class="dust-{mode}" cx="{dx:.1f}" cy="{dy:.1f}" r="{dr:.2f}" '
+            f'fill="{glint_color}" style="animation-duration:{ddur:.2f}s;animation-delay:{ddelay:.2f}s" />'
+        )
+
+    const_els: list[str] = []
+    const_css: list[str] = []
+    cycle_s = 14.0
+    order = list(range(len(constellations)))
+    rng.shuffle(order)
+    num_groups = max(1, len(constellations))
+    for slot_idx, g_idx in enumerate(order):
+        group = constellations[g_idx]
+        g_start = (slot_idx / num_groups) * 60.0 + rng.uniform(0.0, 5.0)
+        draw_end = g_start + 12.0
+        hold_end = g_start + 32.0
+        fade_end = g_start + 44.0
+
+        if fade_end > 98.0:
+            shift = fade_end - 96.0
+            g_start = max(1.0, g_start - shift)
+            draw_end -= shift
+            hold_end -= shift
+            fade_end -= shift
+
+        const_css.append(
+            f"@keyframes cg-{mode}-{g_idx}{{"
+            f"0%,{g_start:.1f}%{{stroke-dashoffset:1;opacity:0}}"
+            f"{draw_end:.1f}%{{stroke-dashoffset:0;opacity:{'0.68' if is_dark else '0.52'}}}"
+            f"{hold_end:.1f}%{{stroke-dashoffset:0;opacity:{'0.62' if is_dark else '0.46'}}}"
+            f"{fade_end:.1f}%,100%{{stroke-dashoffset:0;opacity:0}}"
+            f"}}"
+            f".cg-{mode}-{g_idx}{{animation:cg-{mode}-{g_idx} {cycle_s:.1f}s ease-in-out infinite}}"
+        )
+        for u, v in group:
+            x1, y1 = center(u[0], u[1])
+            x2, y2 = center(v[0], v[1])
+            const_els.append(
+                f'<line class="cg-{mode}-{g_idx}" pathLength="1" stroke-dasharray="1" '
+                f'x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
+                f'stroke="{line_color}" stroke-width="1.15" stroke-linecap="round" />'
+            )
+
+    meteor_count = 2 if rng.random() < 0.55 else 1
+    meteor_css: list[str] = []
+    meteor_els: list[str] = []
+    meteor_defs: list[str] = []
+    base_opacity = 0.88 if is_dark else 0.56
+
+    for m_idx in range(meteor_count):
+        left_to_right = rng.random() < 0.72
+        angle_mag = rng.uniform(7.5, 19.0)
+        angle = angle_mag if left_to_right else -angle_mag
+        trail_len = rng.uniform(90.0, 145.0) if m_idx == 0 else rng.uniform(65.0, 105.0)
+        thickness = rng.uniform(1.5, 2.0) if m_idx == 0 else rng.uniform(1.0, 1.35)
+        m_opacity = base_opacity if m_idx == 0 else base_opacity * 0.62
+
+        travel_y = math.tan(math.radians(angle_mag)) * (width + trail_len * 2)
+        start_y = rng.uniform(-12.0, height * 0.45)
+        end_y = start_y + travel_y * 0.78
+
+        if left_to_right:
+            start_x = -trail_len - rng.uniform(10.0, 90.0)
+            end_x = width + rng.uniform(30.0, 120.0)
+            grad_x1, grad_x2 = "0%", "100%"
+        else:
+            start_x = width + rng.uniform(20.0, 90.0)
+            end_x = -trail_len - rng.uniform(30.0, 110.0)
+            grad_x1, grad_x2 = "100%", "0%"
+
+        if m_idx == 0:
+            t0 = rng.uniform(12.0, 62.0)
+        else:
+            t0 = rng.uniform(6.0, 30.0) if meteor_count > 1 else 64.0
+        t_in = t0 + 2.2
+        t_end = min(96.0, t0 + rng.uniform(11.0, 16.0))
+
+        mid_x = start_x + (end_x - start_x) * 0.14
+        mid_y = start_y + (end_y - start_y) * 0.14
+
+        meteor_defs.append(
+            f'<linearGradient id="meteorGrad-{mode}-{m_idx}" x1="{grad_x1}" y1="0%" x2="{grad_x2}" y2="0%">'
+            f'<stop offset="0%" stop-color="{secondary}" stop-opacity="0" />'
+            f'<stop offset="72%" stop-color="{primary}" stop-opacity="0.7" />'
+            f'<stop offset="100%" stop-color="{secondary}" stop-opacity="1" />'
+            f'</linearGradient>'
+        )
+        meteor_css.append(
+            f"@keyframes meteor-{mode}-{m_idx}{{"
+            f"0%,{t0:.1f}%{{opacity:0;transform:translate({start_x:.1f}px,{start_y:.1f}px) rotate({angle:.1f}deg)}}"
+            f"{t_in:.1f}%{{opacity:{m_opacity:.2f};transform:translate({mid_x:.1f}px,{mid_y:.1f}px) rotate({angle:.1f}deg)}}"
+            f"{t_end:.1f}%,100%{{opacity:0;transform:translate({end_x:.1f}px,{end_y:.1f}px) rotate({angle:.1f}deg)}}"
+            f"}}"
+            f".meteor-{mode}-{m_idx}{{animation:meteor-{mode}-{m_idx} {cycle_s:.1f}s ease-out infinite}}"
+        )
+        meteor_els.append(
+            f'<rect class="meteor-{mode}-{m_idx}" x="0" y="0" width="{trail_len:.1f}" '
+            f'height="{thickness:.2f}" rx="{thickness / 2:.2f}" fill="url(#meteorGrad-{mode}-{m_idx})" />'
+        )
+
+    ambient_bg_opacity = "0.09" if is_dark else "0.06"
+    dust_peak_opacity = "0.55" if is_dark else "0.35"
+
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-label="Starfield contribution calendar">
+  <defs>
+    <radialGradient id="skyWash-{mode}" cx="{rng.randint(32, 68)}%" cy="{rng.randint(35, 65)}%" r="60%">
+      <stop offset="0%" stop-color="{bg_glow_color}" stop-opacity="{ambient_bg_opacity}" />
+      <stop offset="100%" stop-color="{bg_glow_color}" stop-opacity="0" />
+    </radialGradient>
+    {"".join(meteor_defs)}
+    <filter id="softGlow-{mode}" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="2.2" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+    <clipPath id="skyClip-{mode}">
+      <rect x="0" y="0" width="{width}" height="{height}" rx="10" />
+    </clipPath>
+  </defs>
+  <style>
+    @keyframes tw1-{mode}{{0%,100%{{opacity:0.42}}50%{{opacity:0.95}}}}
+    @keyframes tw2-{mode}{{0%,100%{{opacity:0.55}}50%{{opacity:1.0}}}}
+    @keyframes tw3-{mode}{{0%,100%{{opacity:0.72}}50%{{opacity:1.0}}}}
+    @keyframes tw4-{mode}{{0%,100%{{opacity:0.86}}50%{{opacity:1.0}}}}
+    .tw-{mode}-1{{animation:tw1-{mode} ease-in-out infinite}}
+    .tw-{mode}-2{{animation:tw2-{mode} ease-in-out infinite}}
+    .tw-{mode}-3{{animation:tw3-{mode} ease-in-out infinite}}
+    .tw-{mode}-4{{animation:tw4-{mode} ease-in-out infinite}}
+
+    @keyframes dust-{mode}{{0%,100%{{opacity:0.08}}50%{{opacity:{dust_peak_opacity}}}}}
+    .dust-{mode}{{animation:dust-{mode} ease-in-out infinite}}
+
+    @keyframes glint-{mode}{{
+      0%,100%{{opacity:0;transform:scale(0.35)}}
+      42%{{opacity:0;transform:scale(0.35)}}
+      52%{{opacity:0.95;transform:scale(1.12)}}
+      62%{{opacity:0.2;transform:scale(0.6)}}
+      72%{{opacity:0;transform:scale(0.35)}}
+    }}
+    .glint-{mode}{{animation:glint-{mode} ease-in-out infinite}}
+
+    {"".join(meteor_css)}
+    {"".join(const_css)}
+  </style>
+
+  <g clip-path="url(#skyClip-{mode})">
+    <rect x="0" y="0" width="{width}" height="{height}" fill="url(#skyWash-{mode})" />
+    <g>{"".join(dust_els)}</g>
+    {"".join(rects)}
+    <g>{"".join(const_els)}</g>
+    <g>{"".join(glints)}</g>
+    {"".join(meteor_els)}
+  </g>
+</svg>
+"""
 
 
 def main() -> int:
@@ -590,23 +1018,24 @@ def main() -> int:
         encoding="utf-8",
     )
 
-    gh_outputs = {
-        "primary_dark": palette["primary_dark"],
-        "secondary_dark": palette["secondary_dark"],
-        "primary_light": palette["primary_light"],
-        "secondary_light": palette["secondary_light"],
-        "snake_dark": palette["snake_dark"],
-        "snake_light": palette["snake_light"],
-        "dots_dark": palette["dots_dark"],
-        "dots_light": palette["dots_light"],
-    }
-    write_github_output(gh_outputs)
+    cal_grid = stats.get("calendar_grid", [])
+    if cal_grid:
+        seed_env = os.environ.get("STARFIELD_SEED")
+        star_seed = int(seed_env) if seed_env is not None else random.SystemRandom().randint(0, 2**31 - 1)
+        (out_dir / "stars-dark.svg").write_text(
+            render_starfield_svg(cal_grid, palette["dots_dark_list"], palette["primary_dark"], palette["secondary_dark"], "dark", seed=star_seed),
+            encoding="utf-8",
+        )
+        (out_dir / "stars-light.svg").write_text(
+            render_starfield_svg(cal_grid, palette["dots_light_list"], palette["primary_light"], palette["secondary_light"], "light", seed=star_seed),
+            encoding="utf-8",
+        )
 
     print(f"Generated assets for {username} (source: {stats['source']})")
     print(f"  dark palette : primary={palette['primary_dark']} secondary={palette['secondary_dark']}")
     print(f"  light palette: primary={palette['primary_light']} secondary={palette['secondary_light']}")
-    print(f"  dots_dark    : {palette['dots_dark']}")
-    print(f"  dots_light   : {palette['dots_light']}")
+    if cal_grid:
+        print(f"  starfield    : seed={star_seed}")
     langs_summary = ", ".join(f"{l['name']} {l['pct']:.1f}%" for l in stats["languages"])
     print(f"  top langs    : {langs_summary}")
     return 0
