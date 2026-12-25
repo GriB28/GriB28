@@ -421,7 +421,7 @@ def render_banner_svg(
     safe_user = html.escape(username)
     grad_id = f"textGrad-{mode}"
 
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="860" height="128" viewBox="0 0 860 128" role="img" aria-label="{safe_user}">
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="860" height="88" viewBox="0 0 860 88" role="img" aria-label="{safe_user}">
   <defs>
     <linearGradient id="{grad_id}" x1="0%" y1="0%" x2="100%" y2="0%">
       <stop offset="0%" stop-color="{primary}" />
@@ -429,8 +429,8 @@ def render_banner_svg(
     </linearGradient>
   </defs>
 
-  <text x="430" y="74" text-anchor="middle" fill="url(#{grad_id})" font-family="{FONT_STACK}" font-size="60" font-weight="800" letter-spacing="2">{safe_user}</text>
-  <rect x="372" y="92" width="116" height="3.5" rx="1.75" fill="url(#{grad_id})" opacity="0.85" />
+  <text x="430" y="54" text-anchor="middle" fill="url(#{grad_id})" font-family="{FONT_STACK}" font-size="52" font-weight="800" letter-spacing="2">{safe_user}</text>
+  <rect x="378" y="68" width="104" height="3" rx="1.5" fill="url(#{grad_id})" opacity="0.85" />
 </svg>
 """
 
@@ -460,8 +460,9 @@ def render_stats_svg(
         "#8b949e",
     ]
 
-    width = 440
-    bar_x, bar_y, bar_w, bar_h = 12, 12, width - 24, 14
+    width = 860
+    height = 48
+    bar_x, bar_y, bar_w, bar_h = 0, 6, width, 10
 
     bar_segments = []
     cx = float(bar_x)
@@ -475,39 +476,35 @@ def render_stats_svg(
         )
         cx += w
 
+    # Single compact horizontal legend row; tspans let the renderer compute exact glyph widths
     legend_items = []
-    for idx, lang in enumerate(shown_langs):
-        col = idx % 2
-        row = idx // 2
-        lx = 12 + col * 214
-        ly = 52 + row * 40
-        color = adaptive_palette[idx % len(adaptive_palette)]
-        safe_name = html.escape(lang["name"])
-        pct_str = f"{lang['pct']:.1f}%"
+    if shown_langs:
+        slot_w = width / len(shown_langs)
+        for idx, lang in enumerate(shown_langs):
+            color = adaptive_palette[idx % len(adaptive_palette)]
+            safe_name = html.escape(lang["name"])
+            pct_str = f"{lang['pct']:.1f}%"
+            anchor_x = idx * slot_w + slot_w / 2.0
+            legend_items.append(
+                f'<text x="{anchor_x:.1f}" y="37" text-anchor="middle">'
+                f'<tspan fill="{color}" font-size="11">●</tspan>'
+                f'<tspan dx="5" fill="{text_main}" font-family="{FONT_STACK}" font-size="12.5" font-weight="600">{safe_name}</tspan>'
+                f'<tspan dx="5" fill="{text_muted}" font-family="{MONO_STACK}" font-size="11">{pct_str}</tspan>'
+                f'</text>'
+            )
+    else:
         legend_items.append(
-            f'<g transform="translate({lx},{ly})">'
-            f'<circle cx="6" cy="6" r="5" fill="{color}" />'
-            f'<text x="18" y="10" fill="{text_main}" font-family="{FONT_STACK}" font-size="13" font-weight="600">{safe_name}</text>'
-            f'<text x="18" y="26" fill="{text_muted}" font-family="{MONO_STACK}" font-size="11">{pct_str}</text>'
-            f'</g>'
-        )
-
-    rows = max(1, math.ceil(len(shown_langs) / 2))
-    height = 52 + rows * 40 + 4
-
-    if not shown_langs:
-        legend_items.append(
-            f'<text x="12" y="66" fill="{text_muted}" font-family="{FONT_STACK}" font-size="13">No language data yet</text>'
+            f'<text x="{width / 2:.1f}" y="38" text-anchor="middle" fill="{text_muted}" font-family="{FONT_STACK}" font-size="12.5">No language data yet</text>'
         )
 
     return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-label="Language distribution">
   <defs>
     <clipPath id="langBarClip-{mode}">
-      <rect x="{bar_x}" y="{bar_y}" width="{bar_w}" height="{bar_h}" rx="7" ry="7" />
+      <rect x="{bar_x}" y="{bar_y}" width="{bar_w}" height="{bar_h}" rx="5" ry="5" />
     </clipPath>
   </defs>
 
-  <rect x="{bar_x}" y="{bar_y}" width="{bar_w}" height="{bar_h}" rx="7" ry="7" fill="{track_bg}" />
+  <rect x="{bar_x}" y="{bar_y}" width="{bar_w}" height="{bar_h}" rx="5" ry="5" fill="{track_bg}" />
   <g clip-path="url(#langBarClip-{mode})">
     {"".join(bar_segments)}
   </g>
