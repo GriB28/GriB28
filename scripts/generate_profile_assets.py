@@ -454,7 +454,7 @@ def render_banner_svg(
     safe_user = html.escape(username)
     grad_id = f"textGrad-{mode}"
 
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="860" height="88" viewBox="0 0 860 88" role="img" aria-label="{safe_user}">
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="860" height="76" viewBox="0 0 860 76" role="img" aria-label="{safe_user}">
   <defs>
     <linearGradient id="{grad_id}" x1="0%" y1="0%" x2="100%" y2="0%">
       <stop offset="0%" stop-color="{primary}" />
@@ -463,7 +463,6 @@ def render_banner_svg(
   </defs>
 
   <text x="430" y="54" text-anchor="middle" fill="url(#{grad_id})" font-family="{FONT_STACK}" font-size="52" font-weight="800" letter-spacing="2">{safe_user}</text>
-  <rect x="378" y="68" width="104" height="3" rx="1.5" fill="url(#{grad_id})" opacity="0.85" />
 </svg>
 """
 
