@@ -414,57 +414,23 @@ MONO_STACK = "ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospac
 
 def render_banner_svg(
     username: str,
-    subtitle: str,
     primary: str,
     secondary: str,
     mode: str,
 ) -> str:
-    is_dark = mode == "dark"
-    card_bg = "#0d1117" if is_dark else "#ffffff"
-    border = "#30363d" if is_dark else "#d0d7de"
-    text_main = "#ffffff"
-    text_sub = "rgba(255,255,255,0.88)"
-    overlay_opacity = "0.22" if is_dark else "0.18"
-    grad_start = mix_hex(primary, card_bg, 0.08 if is_dark else 0.0)
-    grad_end = mix_hex(secondary, card_bg, 0.10 if is_dark else 0.0)
-
     safe_user = html.escape(username)
-    safe_sub = html.escape(subtitle)
+    grad_id = f"textGrad-{mode}"
 
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="860" height="190" viewBox="0 0 860 190" role="img" aria-label="{safe_user}">
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="860" height="128" viewBox="0 0 860 128" role="img" aria-label="{safe_user}">
   <defs>
-    <linearGradient id="bgGrad-{mode}" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="{grad_start}" />
-      <stop offset="100%" stop-color="{grad_end}" />
+    <linearGradient id="{grad_id}" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="{primary}" />
+      <stop offset="100%" stop-color="{secondary}" />
     </linearGradient>
-    <linearGradient id="waveGrad-{mode}" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="{secondary}" stop-opacity="0.45" />
-      <stop offset="100%" stop-color="{primary}" stop-opacity="0.25" />
-    </linearGradient>
-    <clipPath id="cardClip-{mode}">
-      <rect x="0.5" y="0.5" width="859" height="189" rx="14" ry="14" />
-    </clipPath>
-    <pattern id="dotGrid-{mode}" width="24" height="24" patternUnits="userSpaceOnUse">
-      <circle cx="2" cy="2" r="1.2" fill="#ffffff" fill-opacity="0.14" />
-    </pattern>
   </defs>
 
-  <g clip-path="url(#cardClip-{mode})">
-    <rect width="860" height="190" fill="url(#bgGrad-{mode})" />
-    <rect width="860" height="190" fill="url(#dotGrid-{mode})" />
-
-    <circle cx="110" cy="40" r="120" fill="#ffffff" fill-opacity="0.06" />
-    <circle cx="760" cy="150" r="150" fill="{secondary}" fill-opacity="{overlay_opacity}" />
-
-    <path d="M0,138 C160,178 300,104 460,138 C620,172 740,116 860,144 L860,190 L0,190 Z" fill="#000000" fill-opacity="0.12" />
-    <path d="M0,152 C190,120 340,184 520,148 C680,118 780,162 860,148 L860,190 L0,190 Z" fill="url(#waveGrad-{mode})" />
-    <path d="M0,166 C220,142 380,188 580,158 C720,138 800,172 860,162 L860,190 L0,190 Z" fill="{card_bg}" fill-opacity="0.22" />
-
-    <text x="430" y="96" text-anchor="middle" fill="{text_main}" font-family="{FONT_STACK}" font-size="48" font-weight="800" letter-spacing="1.5">{safe_user}</text>
-    <text x="430" y="128" text-anchor="middle" fill="{text_sub}" font-family="{MONO_STACK}" font-size="14" font-weight="500" letter-spacing="0.8">{safe_sub}</text>
-  </g>
-
-  <rect x="0.5" y="0.5" width="859" height="189" rx="14" ry="14" fill="none" stroke="{border}" stroke-opacity="0.55" />
+  <text x="430" y="74" text-anchor="middle" fill="url(#{grad_id})" font-family="{FONT_STACK}" font-size="60" font-weight="800" letter-spacing="2">{safe_user}</text>
+  <rect x="372" y="92" width="116" height="3.5" rx="1.75" fill="url(#{grad_id})" opacity="0.85" />
 </svg>
 """
 
@@ -477,16 +443,12 @@ def render_stats_svg(
 ) -> str:
     is_dark = mode == "dark"
     bg = "#0d1117" if is_dark else "#ffffff"
-    panel_bg = "#161b22" if is_dark else "#f6f8fa"
-    border = "#30363d" if is_dark else "#d0d7de"
     text_main = "#e6edf3" if is_dark else "#1f2328"
     text_muted = "#8b949e" if is_dark else "#656d76"
     track_bg = "#21262d" if is_dark else "#eaeef2"
 
     languages: list[dict[str, Any]] = stats["languages"]
-    months: list[dict[str, Any]] = stats["months"]
-    total_val = stats["total_contributions"]
-    metric_label = stats["metric_label"]
+    shown_langs = languages[:6]
 
     adaptive_palette = [
         primary,
@@ -498,12 +460,14 @@ def render_stats_svg(
         "#8b949e",
     ]
 
-    bar_x, bar_y, bar_w, bar_h = 28, 78, 382, 14
+    width = 440
+    bar_x, bar_y, bar_w, bar_h = 12, 12, width - 24, 14
+
     bar_segments = []
     cx = float(bar_x)
-    for idx, lang in enumerate(languages):
+    for idx, lang in enumerate(shown_langs):
         w = max(2.0, bar_w * (lang["pct"] / 100.0))
-        if idx == len(languages) - 1:
+        if idx == len(shown_langs) - 1:
             w = max(0.0, (bar_x + bar_w) - cx)
         color = adaptive_palette[idx % len(adaptive_palette)]
         bar_segments.append(
@@ -512,11 +476,11 @@ def render_stats_svg(
         cx += w
 
     legend_items = []
-    for idx, lang in enumerate(languages[:6]):
+    for idx, lang in enumerate(shown_langs):
         col = idx % 2
         row = idx // 2
-        lx = 28 + col * 195
-        ly = 122 + row * 40
+        lx = 12 + col * 214
+        ly = 52 + row * 40
         color = adaptive_palette[idx % len(adaptive_palette)]
         safe_name = html.escape(lang["name"])
         pct_str = f"{lang['pct']:.1f}%"
@@ -528,66 +492,26 @@ def render_stats_svg(
             f'</g>'
         )
 
-    if not languages:
+    rows = max(1, math.ceil(len(shown_langs) / 2))
+    height = 52 + rows * 40 + 4
+
+    if not shown_langs:
         legend_items.append(
-            f'<text x="28" y="132" fill="{text_muted}" font-family="{FONT_STACK}" font-size="13">No language data yet</text>'
+            f'<text x="12" y="66" fill="{text_muted}" font-family="{FONT_STACK}" font-size="13">No language data yet</text>'
         )
 
-    chart_x, chart_y, chart_w, chart_h = 456, 78, 376, 134
-    max_count = max([m["count"] for m in months] + [1])
-    slot_w = chart_w / 12.0
-    bw = slot_w * 0.58
-
-    month_bars = []
-    for idx, m in enumerate(months):
-        frac = m["count"] / max_count
-        bh = max(4.0 if m["count"] > 0 else 2.0, (chart_h - 14) * frac)
-        bx = chart_x + idx * slot_w + (slot_w - bw) / 2.0
-        by = chart_y + chart_h - bh
-        color = mix_hex(primary, secondary, idx / 11.0) if m["count"] > 0 else track_bg
-        month_bars.append(
-            f'<rect x="{bx:.1f}" y="{by:.1f}" width="{bw:.1f}" height="{bh:.1f}" rx="4" fill="{color}" />'
-            f'<text x="{bx + bw / 2:.1f}" y="{chart_y + chart_h + 18}" text-anchor="middle" fill="{text_muted}" font-family="{MONO_STACK}" font-size="10">{m["label"]}</text>'
-        )
-
-    badge_text = html.escape(f"{total_val:,} {metric_label}")
-    badge_w = max(124, len(badge_text) * 7.8 + 26)
-    badge_x = 832 - badge_w
-
-    title_text = "Languages &amp; Activity · Last 12 Months"
-
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="860" height="264" viewBox="0 0 860 264" role="img" aria-label="Languages and activity statistics">
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-label="Language distribution">
   <defs>
     <clipPath id="langBarClip-{mode}">
       <rect x="{bar_x}" y="{bar_y}" width="{bar_w}" height="{bar_h}" rx="7" ry="7" />
     </clipPath>
   </defs>
 
-  <rect x="0.5" y="0.5" width="859" height="263" rx="14" ry="14" fill="{bg}" stroke="{border}" />
-
-  <!-- Header -->
-  <circle cx="34" cy="36" r="5" fill="{primary}" />
-  <text x="48" y="41" fill="{text_main}" font-family="{FONT_STACK}" font-size="16" font-weight="700">{title_text}</text>
-
-  <rect x="{badge_x:.1f}" y="22" width="{badge_w:.1f}" height="26" rx="13" fill="{panel_bg}" stroke="{primary}" stroke-opacity="0.55" />
-  <text x="{badge_x + badge_w / 2:.1f}" y="39" text-anchor="middle" fill="{text_main}" font-family="{MONO_STACK}" font-size="11.5" font-weight="600">{badge_text}</text>
-
-  <!-- Subtle divider -->
-  <line x1="28" y1="60" x2="832" y2="60" stroke="{border}" stroke-opacity="0.55" />
-
-  <!-- Left panel: Languages -->
   <rect x="{bar_x}" y="{bar_y}" width="{bar_w}" height="{bar_h}" rx="7" ry="7" fill="{track_bg}" />
   <g clip-path="url(#langBarClip-{mode})">
     {"".join(bar_segments)}
   </g>
   {"".join(legend_items)}
-
-  <!-- Vertical separator -->
-  <line x1="434" y1="78" x2="434" y2="236" stroke="{border}" stroke-opacity="0.55" />
-
-  <!-- Right panel: 12-month activity -->
-  <line x1="{chart_x}" y1="{chart_y + chart_h}" x2="{chart_x + chart_w}" y2="{chart_y + chart_h}" stroke="{border}" stroke-opacity="0.7" />
-  {"".join(month_bars)}
 </svg>
 """
 
@@ -602,7 +526,7 @@ def write_github_output(values: dict[str, str]) -> None:
 
 
 def main() -> int:
-    username = os.environ.get("GITHUB_USERNAME") or os.environ.get("GITHUB_REPOSITORY_OWNER") or "GriB28"
+    username = os.environ.get("GITHUB_USERNAME") or os.environ.get("GITHUB_REPOSITORY_OWNER") or "|GriB28|"
     token = os.environ.get("GITHUB_TOKEN") or None
     out_dir = Path(os.environ.get("OUTPUT_DIR") or DEFAULT_OUTPUT_DIR)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -619,15 +543,12 @@ def main() -> int:
     avatar_bytes = http_get_bytes(stats["avatar_url"])
     palette = extract_palette_from_avatar(avatar_bytes)
 
-    top_langs = [lang["name"] for lang in stats["languages"][:3]]
-    subtitle = os.environ.get("BANNER_SUBTITLE") or (" · ".join(top_langs) if top_langs else "developer")
-
     (out_dir / "banner-dark.svg").write_text(
-        render_banner_svg(username, subtitle, palette["primary_dark"], palette["secondary_dark"], "dark"),
+        render_banner_svg(username, palette["primary_dark"], palette["secondary_dark"], "dark"),
         encoding="utf-8",
     )
     (out_dir / "banner-light.svg").write_text(
-        render_banner_svg(username, subtitle, palette["primary_light"], palette["secondary_light"], "light"),
+        render_banner_svg(username, palette["primary_light"], palette["secondary_light"], "light"),
         encoding="utf-8",
     )
 
